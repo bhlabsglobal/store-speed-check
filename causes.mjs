@@ -27,27 +27,36 @@ export function causes(audits, limit = 3) {
   const imageKib = Math.max(0, ...images.map(kib));
   if (imageKib) {
     add(imageKib * KIB_MS, 'Images are heavier than they need to be', `about ${size(imageKib)} could be saved`,
-      "Output images with image_url and a width, and image_tag with widths and sizes: Shopify's CDN then resizes them and serves WebP or AVIF, so phones get small files. Images with hard-coded URLs skip this.");
+      "Output images with image_url and a width, and image_tag with widths and sizes: Shopify's CDN then resizes them and serves WebP or AVIF, so phones get small files. Images without a width are not resized.");
   }
 
   const js = a['unused-javascript'];
   if (failing(js) && kib(js)) {
-    add(kib(js) * KIB_MS, "Scripts load that the page doesn't use", `${size(kib(js))} of unused code, often from apps`,
-      'Remove apps you no longer use (and their leftover theme code), turn off app embeds that this page does not need.');
+    // Whose code it is decides the advice: on many stores most of it is Shopify's own, which the theme can't remove.
+    const items = Array.isArray(js.details?.items) ? js.details.items : [];
+    const shopify = items.filter((i) => isShopify(sourceOf(i.url))).reduce((n, i) => n + (i.wastedBytes || 0), 0) / 1024;
+    if (shopify >= kib(js) / 2) {
+      add(kib(js) * KIB_MS, "Scripts load that the page doesn't use", `${size(kib(js))} of unused code, ${size(shopify)} of it Shopify's own`,
+        "Shopify's own scripts (web pixel manager, express checkout buttons, Shop) can't be removed in the theme; they are part of every store. Check the rest for apps you no longer use and app embeds this page doesn't need.");
+    } else {
+      add(kib(js) * KIB_MS, "Scripts load that the page doesn't use", `${size(kib(js))} of unused code, often from apps`,
+        'Remove apps you no longer use (and their leftover theme code), turn off app embeds that this page does not need.');
+    }
   }
 
-  const boot = a['bootup-time'];
+  // Only when blocking time is actually poor: main-thread work alone doesn't stop the page from responding.
+  const tbt = a['total-blocking-time']?.numericValue || 0;
   const main = a['mainthread-work-breakdown'];
-  if (failing(boot) || failing(main)) {
-    add(Math.max(savedMs(boot, 'TBT'), savedMs(main, 'TBT')), 'Scripts keep the phone busy',
-      `${(boot || main).displayValue || ''} of JavaScript work before the page responds`.trim(),
-      'Check the third parties below: chat widgets, pop-ups, review and tracking apps are the usual cause. Load them later or drop one. "Shopify" there is mostly the platform (checkout, analytics, Shop login), but also apps that serve files from Shopify\'s CDN.');
+  if (tbt > 200) {
+    add(Math.max(tbt, savedMs(main, 'TBT'), savedMs(a['bootup-time'], 'TBT')), 'Scripts keep the phone busy',
+      `the page can't respond for ${Math.round(tbt)} ms while scripts run${main?.displayValue ? ` (${main.displayValue} of main-thread work)` : ''}`,
+      'Check the third parties and where the weight comes from, below: chat widgets, pop-ups, review and tracking apps are the usual cause. Load them later or drop one.');
   }
 
   const blocking = a['render-blocking-insight'] || a['render-blocking-resources'];
   if (failing(blocking)) {
     add(savedMs(blocking, 'FCP', 'LCP'), 'Files block the first paint', 'the page stays blank while they load',
-      'On Shopify this is the theme CSS and the bundle of every {% stylesheet %} in the theme. Keep both lean, add no app CSS to theme.liquid, load scripts with defer.');
+      'On Shopify this is usually the theme CSS (base.css and the like) and the compiled file of the {% stylesheet %} tags in sections, blocks and snippets. Keep both lean, add no app CSS to theme.liquid, load scripts with defer.');
   }
 
   const discovery = a['lcp-discovery-insight'];
@@ -61,7 +70,7 @@ export function causes(audits, limit = 3) {
   const server = a['document-latency-insight'] || a['server-response-time'];
   if (failing(server)) {
     add(savedMs(server, 'FCP', 'LCP'), 'The server answers slowly', 'every visit starts with a wait',
-      "Run the test again first: Shopify's page cache is often empty right after a theme change and on password-protected stores. If it stays slow, look for slow Liquid with Shopify Theme Inspector (loops over all products or collections, many sections with big product lists).");
+      "Run the test again first: Shopify's page cache can be empty right after a theme change. If it stays slow, look for slow Liquid with Shopify Theme Inspector (loops over all products or collections, many sections with big product lists).");
   }
 
   const cls = a['cumulative-layout-shift']?.numericValue || 0;
@@ -73,30 +82,80 @@ export function causes(audits, limit = 3) {
   const css = a['unused-css-rules'];
   if (failing(css)) {
     add(savedMs(css, 'FCP', 'LCP'), "Styles load that the page doesn't use", `${size(kib(css))} of unused CSS`,
-      'Shopify bundles the {% stylesheet %} of every section, block and snippet into one file on every page, so unused sections still cost. Delete sections the theme no longer uses.');
+      'Look at which CSS files carry it. The {% stylesheet %} tags of sections, blocks and snippets end up in one compiled file; check whether it holds CSS for sections the page does not show, and delete sections the theme no longer uses.');
   }
 
   const cache = a['cache-insight'] || a['uses-long-cache-ttl'];
   if (failing(cache) && kib(cache)) {
     add(kib(cache) * KIB_MS * 0.3, 'Returning visitors download files again', `${size(kib(cache))} with short cache times`,
-      'Usually third-party files; Shopify caches its own CDN files for a long time. Fewer third parties fixes it.');
+      "Often Shopify's own checkout buttons and Shop scripts, which Shopify caches for minutes on purpose (not fixable in the theme); otherwise third-party files. Theme and image files on Shopify's CDN are cached for a long time.");
   }
 
   return out.sort((x, y) => y.weight - x.weight).slice(0, limit).map(({ title, detail, fix }) => ({ title, detail, fix }));
 }
 
-// Third parties that kept the main thread busy, with their names as Lighthouse knows them (apps included).
+// Third parties as Lighthouse names them. Lighthouse 12 has third-party-summary, Lighthouse 13 (PageSpeed and
+// Chrome DevTools since late 2025) third-parties-insight; both give main-thread time and transfer size.
+// Files served from the store's own domain (checkout prefetch, web pixels) are first party here: see weightBySource.
 export function thirdParties(audits, limit = 5) {
-  const items = audits['third-party-summary']?.details?.items || [];
+  const items = (audits['third-party-summary'] || audits['third-parties-insight'])?.details?.items || [];
   return items
     .map((i) => ({
       name: typeof i.entity === 'string' ? i.entity : i.entity?.text || '?',
-      blockingMs: Math.round(i.blockingTime || 0),
+      mainThreadMs: Math.round(i.mainThreadTime || 0),
       kb: Math.round((i.transferSize || 0) / 1024),
     }))
-    .filter((t) => t.blockingMs > 0 || t.kb > 0)
-    .sort((x, y) => y.blockingMs - x.blockingMs || y.kb - x.kb)
+    .filter((t) => t.mainThreadMs > 0 || t.kb > 0)
+    .sort((x, y) => y.mainThreadMs - x.mainThreadMs || y.kb - x.kb)
     .slice(0, limit);
+}
+
+// Where the page weight comes from on a Shopify store, by URL. Lighthouse's third-party list can't show this:
+// much of Shopify's own code is served from the store's domain. Patterns checked on a Horizon store, 2026-12.
+const SOURCES = [
+  ['Checkout prefetch (Shopify)', /\/cdn\/shopifycloud\/checkout-web\/|\/checkouts\/internal\/preloads/],
+  ['Express checkout buttons (Shopify)', /\/shopifycloud\/portable-wallets\//],
+  ['Shop sign-in and Shop Pay (Shopify)', /^https:\/\/([^/]+\.)?shop\.app\/|\/shopifycloud\/shop-js\/|\/shopifycloud\/arrive-server\/|\/services\/login_with_shop\/|\/static_uploads\/shoplift/],
+  // App pixels run in Shopify's web pixel sandbox but belong to the app.
+  ['Apps (app blocks, embeds and pixels)', /\/extensions\/|\/apps\/|\/web-pixels[^/]*\/app\//],
+  ['Analytics: web pixels and tracking (Shopify)', /\/cdn\/wpm\/|\/web-pixels|\/\.well-known\/shopify\/monorail|\/api\/collect|\.shopifysvc\.com\//],
+  ['Other Shopify scripts', /\/shopifycloud\/|cdn\.shopify\.com\/storefront\//],
+  ['Theme files', /\/cdn\/shop\/t\/|cdn\.shopify\.com\/s\/files\/.*\/t\/\d+\/(assets|compiled_assets)\//],
+  ['Fonts', /\/cdn\/fonts\/|\.(woff2?|ttf|otf)(\?|$)/],
+  ['Images and media', /\/cdn\/shop\/(files|products|collections|articles)\/|\.(jpe?g|png|gif|webp|avif|svg|mp4|webm)(\?|$)/],
+];
+export const sourceOf = (url) => SOURCES.find(([, re]) => re.test(url || ''))?.[0] || 'Page, data and other';
+const isShopify = (source) => /\(Shopify\)$|^Other Shopify/.test(source);
+export function weightBySource(audits) {
+  const items = audits['network-requests']?.details?.items || [];
+  if (!items.length) return [];
+  const groups = new Map();
+  for (const i of items) {
+    const name = sourceOf(i.url);
+    const g = groups.get(name) || { name, requests: 0, kb: 0 };
+    g.requests++;
+    g.kb += (i.transferSize || 0) / 1024;
+    groups.set(name, g);
+  }
+  return [...groups.values()].map((g) => ({ ...g, kb: Math.round(g.kb) })).sort((x, y) => y.kb - x.kb);
+}
+
+// Files Lighthouse recorded without a transfer size. Shopify sends the theme CSS early with 103 Early Hints;
+// those preloads arrive with transferSize 0, so they are missing from the page weight and the groups above.
+export function unrecorded(audits) {
+  const items = (audits['network-requests']?.details?.items || []).filter((i) => !i.transferSize && i.resourceSize > 0);
+  return items.length ? { files: items.length, kb: Math.round(items.reduce((n, i) => n + i.resourceSize, 0) / 1024) } : null;
+}
+
+// The LCP element: Lighthouse 12 has largest-contentful-paint-element, Lighthouse 13 a node in lcp-breakdown-insight.
+function lcpNode(a) {
+  const old = a['largest-contentful-paint-element']?.details?.items?.[0]?.items?.[0]?.node;
+  if (old) return old;
+  for (const id of ['lcp-breakdown-insight', 'lcp-phases-insight', 'lcp-discovery-insight']) {
+    const node = (a[id]?.details?.items || []).find((i) => i?.type === 'node');
+    if (node) return node;
+  }
+  return null;
 }
 
 const metric = (a, id) => a[id]?.numericValue ?? null;
@@ -104,7 +163,11 @@ const metric = (a, id) => a[id]?.numericValue ?? null;
 // The numbers a store owner needs, from one Lighthouse result (lhr).
 export function summary(lhr) {
   const a = lhr.audits;
-  const lcpElement = a['largest-contentful-paint-element']?.details?.items?.[0]?.items?.[0]?.node;
+  const lcpElement = lcpNode(a);
+  // A newer Lighthouse may rename audits again: say so instead of showing an empty section.
+  const warnings = [];
+  if (!a['third-party-summary'] && !a['third-parties-insight']) warnings.push(`This Lighthouse ${lhr.lighthouseVersion || ''} report has no third-party data.`);
+  if (!lcpElement && a['largest-contentful-paint']?.numericValue) warnings.push('The report does not name the main content element.');
   return {
     url: lhr.finalDisplayedUrl || lhr.finalUrl || lhr.requestedUrl,
     lighthouse: lhr.lighthouseVersion,
@@ -121,6 +184,9 @@ export function summary(lhr) {
     lcpElement: lcpElement ? { label: lcpElement.nodeLabel, snippet: lcpElement.snippet } : null,
     causes: causes(a),
     thirdParties: thirdParties(a),
+    weight: weightBySource(a),
+    unrecorded: unrecorded(a),
+    warnings,
   };
 }
 
