@@ -272,7 +272,10 @@ async function pageSpeed(url) {
   const q = new URLSearchParams({ url, strategy: 'mobile', category: 'performance' });
   if (process.env.PSI_KEY) q.set('key', process.env.PSI_KEY);
   const r = await fetch(`https://www.googleapis.com/pagespeedonline/v5/runPagespeed?${q}`, { signal: AbortSignal.timeout(180000) });
-  if (!r.ok) throw Object.assign(new Error(`PageSpeed answered ${r.status}${r.status === 429 ? ' (too many requests; add PSI_KEY to .env)' : ''}`), { status: r.status });
+  if (!r.ok) {
+    const why = r.status === 429 ? 'too many requests; add PSI_KEY to .env' : (await r.json().catch(() => null))?.error?.message;
+    throw Object.assign(new Error(`PageSpeed answered ${r.status}${why ? ` (${why})` : ''}`), { status: r.status });
+  }
   const j = await r.json();
   if (!j.lighthouseResult?.audits) throw Object.assign(new Error('PageSpeed returned no Lighthouse result'), { status: 502 });
   const field = j.loadingExperience?.metrics ? {
@@ -378,8 +381,8 @@ function text(r) {
   r.causes.forEach((c, i) => lines.push('', `${i + 1}. **${c.title}**: ${c.detail}.`, `   What to do: ${c.fix}`));
   if (r.weight?.length) {
     lines.push('', '### Where the weight comes from', '');
-    for (const w of r.weight) lines.push(`- ${w.name}: ${size(w.kb)} in ${w.requests} request${w.requests === 1 ? '' : 's'}`);
-    if (r.unrecorded) lines.push('', `Not counted: ${r.unrecorded.files} file${r.unrecorded.files === 1 ? '' : 's'} (${size(r.unrecorded.kb)} uncompressed) that Lighthouse recorded without a transfer size, usually theme CSS the store sends early (103 Early Hints).`);
+    for (const w of r.weight) lines.push(`- ${w.name}: ${size(w.kb)} in ${w.requests} request${w.requests === 1 ? '' : 's'}${w.unsized ? `, ${w.unsized.files} of them not measured (${size(w.unsized.kb)} uncompressed)` : ''}`);
+    if (r.unrecorded) lines.push('', `Not measured: ${r.unrecorded.files} file${r.unrecorded.files === 1 ? '' : 's'} (${size(r.unrecorded.kb)} uncompressed) that Lighthouse recorded without a transfer size, usually theme CSS the store sends early (103 Early Hints). Which files these are can change between pages and days, so compare "Theme files" only between reports where they are the same.`);
   }
   if (r.thirdParties.length) {
     lines.push('', '### Third parties, as Lighthouse names them', '');

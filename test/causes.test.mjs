@@ -1,7 +1,7 @@
 // Run with: node --test
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { causes, medianRun, summary, thirdParties, unrecorded, weightBySource } from '../causes.mjs';
+import { causes, medianRun, sourceOf, summary, thirdParties, unrecorded, weightBySource } from '../causes.mjs';
 
 const fail = (extra = {}) => ({ score: 0.3, ...extra });
 
@@ -101,6 +101,42 @@ test('weight by source: Shopify platform code on the store domain is not counted
   assert.equal(by['Images and media'].kb, 120);
   assert.equal(by['Page, data and other'].kb, 50);
   assert.equal(w[0].name, 'Checkout prefetch (Shopify)', 'largest first');
+});
+
+test('weight by source: scripts on an app\'s own domain are third parties, the store and Shopify are not', () => {
+  const page = 'https://www.store.example/products/board';
+  const third = 'Third parties on their own domain (apps, tags, ads)';
+  for (const url of ['https://static.klaviyo.com/onsite/js/klaviyo.js', 'https://cdn.judge.me/loader.js', 'https://www.googletagmanager.com/gtm.js?id=G-1',
+    'https://connect.facebook.net/en_US/fbevents.js', 'https://other.example/apps/foo.js', 'https://cdn.judge.me/photo.jpg']) assert.equal(sourceOf(url, page), third, url);
+  assert.equal(sourceOf('https://store.example/apps/reviews/widget.js', page), 'Apps (app blocks, embeds and pixels)', 'app proxy on the store');
+  assert.equal(sourceOf('https://cdn.shopify.com/extensions/abc/reviews.js', page), 'Apps (app blocks, embeds and pixels)');
+  assert.equal(sourceOf('https://fonts.gstatic.com/s/inter.woff2', page), 'Fonts');
+  assert.equal(sourceOf('https://fonts.googleapis.com/css2?family=Inter', page), 'Fonts');
+  assert.equal(sourceOf('https://checkout.store.example/x.js', page), 'Page, data and other', 'a subdomain of the store');
+  assert.equal(sourceOf('https://store.example/cdn/shop/t/4/assets/base.css', page), 'Theme files');
+  assert.equal(sourceOf('https://store.example/products/board.js', page), 'Page, data and other');
+  assert.equal(sourceOf('data:image/gif;base64,R0', page), 'Page, data and other');
+});
+
+test('weight by source: files without a transfer size are named in their group', () => {
+  const [theme] = weightBySource({ 'network-requests': { details: { items: [
+    { url: 'https://s.myshopify.com/cdn/shop/t/4/assets/base.css', transferSize: 0, resourceSize: 40 * 1024 },
+    { url: 'https://s.myshopify.com/cdn/shop/t/4/assets/theme.js', transferSize: 10 * 1024, resourceSize: 30 * 1024 },
+  ] } } });
+  assert.deepEqual(theme, { name: 'Theme files', requests: 2, kb: 10, unsized: { files: 1, kb: 40 } });
+});
+
+test('unused JavaScript on a store with its own domain: Shopify\'s code there is still Shopify\'s', () => {
+  const items = [{ url: 'https://www.brand.example/cdn/wpm/b1.js', wastedBytes: 50 * 1024 }];
+  const [c] = summary({ finalDisplayedUrl: 'https://www.brand.example/', audits: { 'unused-javascript': fail({ details: { items } }) } }).causes;
+  assert.match(c.detail, /50 KB of it Shopify's own/);
+});
+
+test('busy phone: without third-party main-thread time, the advice is not about apps', () => {
+  const busy = (items) => causes({ 'total-blocking-time': { numericValue: 400 }, 'third-parties-insight': { details: { items } } })[0].fix;
+  assert.match(busy([{ entity: 'Shopify', mainThreadTime: 500, transferSize: 1 }, { entity: 'shop.app', mainThreadTime: 1, transferSize: 1 }]), /^Lighthouse lists no third party outside Shopify/);
+  assert.match(busy([]), /chat widgets/, 'no third-party data: nothing is claimed about apps');
+  assert.match(busy([{ entity: 'Klaviyo', mainThreadTime: 300, transferSize: 1 }]), /chat widgets/);
 });
 
 test('unused JavaScript that is mostly Shopify\'s own gets no "remove apps" advice', () => {

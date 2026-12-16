@@ -2,7 +2,7 @@
 
 A mobile speed test for a Shopify store, explained in plain language.
 
-It runs Lighthouse (the engine behind PageSpeed Insights) several times, reports the median run, and lists up to three things that slow the page down most, each with a fix that applies to Shopify themes. It also splits the page weight by where it comes from: Shopify's own checkout, Shop and analytics code, the theme, apps, fonts and images. That separates what a theme developer can change from what comes with the platform.
+It runs Lighthouse (the engine behind PageSpeed Insights) several times, reports the median run, and lists up to three things that slow the page down most, each with a fix that applies to Shopify themes. It also splits the page weight by where it comes from: Shopify's own checkout, Shop and analytics code, the theme, apps and other third parties, fonts and images. That separates what a theme developer can change from what comes with the platform.
 
 It is for developers who want a quick, repeatable before/after check of a theme change, and for explaining a speed report to a merchant without the jargon.
 
@@ -35,12 +35,12 @@ It is for developers who want a quick, repeatable before/after check of a theme 
 - Fonts: 159 KB in 4 requests
 - Other Shopify scripts: 151 KB in 14 requests
 - Images and media: 120 KB in 6 requests
-- Theme files: 113 KB in 61 requests
+- Theme files: 113 KB in 61 requests, 3 of them not measured (446 KB uncompressed)
 - Analytics: web pixels and tracking (Shopify): 95 KB in 48 requests
-- Express checkout buttons (Shopify): 92 KB in 2 requests
+- Express checkout buttons (Shopify): 92 KB in 2 requests, 1 of them not measured (13 KB uncompressed)
 - Page, data and other: 77 KB in 8 requests
 
-Not counted: 4 files (460 KB uncompressed) that Lighthouse recorded without a transfer size, usually theme CSS the store sends early (103 Early Hints).
+Not measured: 4 files (460 KB uncompressed) that Lighthouse recorded without a transfer size, usually theme CSS the store sends early (103 Early Hints). Which files these are can change between pages and days, so compare "Theme files" only between reports where they are the same.
 
 ### Third parties, as Lighthouse names them
 
@@ -50,7 +50,7 @@ Not counted: 4 files (460 KB uncompressed) that Lighthouse recorded without a tr
 
 ## Requirements
 
-- Node.js 22.4 or newer. No packages to install. Tested on macOS; Windows and Linux should work but are not tested.
+- Node.js 22.4 or newer. No packages to install. Tested on macOS and Linux; Windows should work but is not tested.
 - Google Chrome, for tests on your own computer. The first run downloads Lighthouse 12.8.2 through `npx` (pinned, so before and after runs use the same version). For a password-protected store the tool starts Chrome itself; set `CHROME_PATH` if Chrome is not installed in the usual place, and `CHROME_FLAGS` for extra Chrome flags (for example `--no-sandbox` in a Linux container).
 
 ## Usage
@@ -82,12 +82,12 @@ Copy `.env.example` to `.env` for the optional settings:
 
 Development and staging stores sit behind Shopify's storefront password. With `STORE_PASSWORD` and `STORE_HOST` set, the tool enters the password in the store's password form, the way a browser does, and tests the pages on your computer. The password is only sent to `STORE_HOST`: a password-protected store with another address gets an error, not the password.
 
-Entering the password gives a session cookie that opens the storefront. The tool starts Chrome itself and puts that cookie into Chrome's cookie store for the store's host only, so requests to other hosts (apps, analytics) never carry it and the store's own requests after the page load (sections, recommendations) stay unlocked. Chrome's profile, which holds the cookie, is in a temporary folder that is deleted after each run, also on Ctrl+C. The password is never passed to Lighthouse, and saved reports contain neither the password nor the cookie. Use this on development and staging stores.
+Entering the password gives a session cookie that opens the storefront. The tool starts Chrome itself and puts that cookie into Chrome's cookie store for the store's host only, so requests to other hosts (apps, analytics) never carry it and the store's own requests after the page load (sections, recommendations) stay unlocked. Chrome's profile, which holds the cookie, is in a temporary folder that is deleted after each run, also on Ctrl+C. Only a forced kill (`kill -9`) can leave that Chrome running and its `speed-check-…` folder in the system's temporary folder; close and delete them by hand. The password is never passed to Lighthouse, and saved reports contain neither the password nor the cookie. Use this on development and staging stores.
 
 ## Reading the result
 
 - **Run more than once.** Scores move between runs, often by 10 points or more. Compare medians of the same number of runs, on the same computer and network.
-- **Not everything is the theme.** On a standard Shopify store much of the weight is the platform itself: checkout prefetching, Shop sign-in and Shop Pay, analytics (web pixels) and the express checkout buttons. A theme developer can't remove those. Much of this code is served from the store's own domain, so Lighthouse counts it as first party and its third-party list doesn't show it; "Where the weight comes from" groups the requests by URL instead. In Lighthouse's list, "Shopify" means Shopify's CDN and services (`cdn.shopify.com`, `shopifysvc.com`), which includes files that apps serve from Shopify's CDN; Shop sign-in shows up separately as "shop.app".
+- **Not everything is the theme.** On a standard Shopify store much of the weight is the platform itself: checkout prefetching, Shop sign-in and Shop Pay, analytics (web pixels) and the express checkout buttons. A theme developer can't remove those. Much of this code is served from the store's own domain, so Lighthouse counts it as first party and its third-party list doesn't show it; "Where the weight comes from" groups the requests by URL instead. Apps show up in two groups: files that come through Shopify (app blocks, embeds, pixels, app proxies) and files from a domain of their own, together with tag managers, ads and chat. In Lighthouse's list, "Shopify" means Shopify's CDN and services (`cdn.shopify.com`, `shopifysvc.com`), which includes files that apps serve from Shopify's CDN; Shop sign-in shows up separately as "shop.app".
 - **Check what the section CSS holds.** Shopify documents that it [subsets `{% stylesheet %}` CSS](https://shopify.dev/docs/storefronts/themes/best-practices/javascript-and-stylesheet-tags) so each page loads only the styles of the files it renders. On the demo store below, the home and product pages loaded the same compiled file, including CSS for sections only the home page uses. Look at your own theme in the browser's network panel before you count on it.
 - **Don't trust a single run, especially the first.** The first run downloads Lighthouse and starts from a cold cache, and can score lower.
 

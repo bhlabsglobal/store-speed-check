@@ -17,7 +17,8 @@ const savedMs = (audit, ...metrics) =>
 export const size = (k) => (k >= 1000 ? `${(k / 1024).toFixed(1)} MB` : `${Math.round(k)} KB`);
 
 // The biggest causes, ranked by estimated impact. Each has a plain title, the measured detail and a fix for Shopify.
-export function causes(audits, limit = 3) {
+// `pageUrl` tells the store's own domain from other hosts: much of Shopify's code is served from it.
+export function causes(audits, pageUrl, limit = 3) {
   const a = audits;
   const out = [];
   const add = (weight, title, detail, fix) => { if (weight >= 150) out.push({ weight, title, detail, fix }); };
@@ -34,7 +35,7 @@ export function causes(audits, limit = 3) {
   if (failing(js) && kib(js)) {
     // Whose code it is decides the advice: on many stores most of it is Shopify's own, which the theme can't remove.
     const items = Array.isArray(js.details?.items) ? js.details.items : [];
-    const shopify = items.filter((i) => isShopify(sourceOf(i.url))).reduce((n, i) => n + (i.wastedBytes || 0), 0) / 1024;
+    const shopify = items.filter((i) => isShopify(sourceOf(i.url, pageUrl))).reduce((n, i) => n + (i.wastedBytes || 0), 0) / 1024;
     if (shopify >= kib(js) / 2) {
       add(kib(js) * KIB_MS, "Scripts load that the page doesn't use", `${size(kib(js))} of unused code, ${size(shopify)} of it Shopify's own`,
         "Shopify's own scripts (web pixel manager, express checkout buttons, Shop) can't be removed in the theme; they are part of every store. Check the rest for apps you no longer use and app embeds this page doesn't need.");
@@ -50,7 +51,9 @@ export function causes(audits, limit = 3) {
   if (tbt > 200) {
     add(Math.max(tbt, savedMs(main, 'TBT'), savedMs(a['bootup-time'], 'TBT')), 'Scripts keep the phone busy',
       `the page can't respond for ${Math.round(tbt)} ms while scripts run${main?.displayValue ? ` (${main.displayValue} of main-thread work)` : ''}`,
-      'Check the third parties and where the weight comes from, below: chat widgets, pop-ups, review and tracking apps are the usual cause. Load them later or drop one.');
+      onlyShopify(a)
+        ? "Lighthouse lists no third party outside Shopify with main-thread time here. Look at the theme's own JavaScript first, then at apps that load through Shopify (the Apps group below). Shopify's own scripts can't be removed in the theme."
+        : 'Check the third parties and where the weight comes from, below: chat widgets, pop-ups, review and tracking apps are the usual cause. Load them later or drop one.');
   }
 
   const blocking = a['render-blocking-insight'] || a['render-blocking-resources'];
@@ -94,6 +97,13 @@ export function causes(audits, limit = 3) {
   return out.sort((x, y) => y.weight - x.weight).slice(0, limit).map(({ title, detail, fix }) => ({ title, detail, fix }));
 }
 
+// Shopify's own entries in that list.
+const SHOPIFY_ENTITY = /^(shopify|shop\.app|shop pay)/i;
+const onlyShopify = (a) => {
+  const list = thirdParties(a, Infinity);
+  return list.length > 0 && !list.some((t) => t.mainThreadMs > 0 && !SHOPIFY_ENTITY.test(t.name));
+};
+
 // Third parties as Lighthouse names them. Lighthouse 12 has third-party-summary, Lighthouse 13 (PageSpeed and
 // Chrome DevTools since late 2025) third-parties-insight; both give main-thread time and transfer size.
 // Files served from the store's own domain (checkout prefetch, web pixels) are first party here: see weightBySource.
@@ -116,28 +126,42 @@ const SOURCES = [
   ['Checkout prefetch (Shopify)', /\/cdn\/shopifycloud\/checkout-web\/|\/checkouts\/internal\/preloads/],
   ['Express checkout buttons (Shopify)', /\/shopifycloud\/portable-wallets\//],
   ['Shop sign-in and Shop Pay (Shopify)', /^https:\/\/([^/]+\.)?shop\.app\/|\/shopifycloud\/shop-js\/|\/shopifycloud\/arrive-server\/|\/services\/login_with_shop\/|\/static_uploads\/shoplift/],
-  // App pixels run in Shopify's web pixel sandbox but belong to the app.
+  // App pixels run in Shopify's web pixel sandbox but belong to the app. /apps/… is an app proxy on the store's domain.
   ['Apps (app blocks, embeds and pixels)', /\/extensions\/|\/apps\/|\/web-pixels[^/]*\/app\//],
   ['Analytics: web pixels and tracking (Shopify)', /\/cdn\/wpm\/|\/web-pixels|\/\.well-known\/shopify\/monorail|\/api\/collect|\.shopifysvc\.com\//],
   ['Other Shopify scripts', /\/shopifycloud\/|cdn\.shopify\.com\/storefront\//],
   ['Theme files', /\/cdn\/shop\/t\/|cdn\.shopify\.com\/s\/files\/.*\/t\/\d+\/(assets|compiled_assets)\//],
-  ['Fonts', /\/cdn\/fonts\/|\.(woff2?|ttf|otf)(\?|$)/],
+  ['Fonts', /\/cdn\/fonts\/|^https:\/\/fonts\.googleapis\.com\/|\.(woff2?|ttf|otf)(\?|$)/],
   ['Images and media', /\/cdn\/shop\/(files|products|collections|articles)\/|\.(jpe?g|png|gif|webp|avif|svg|mp4|webm)(\?|$)/],
 ];
-export const sourceOf = (url) => SOURCES.find(([, re]) => re.test(url || ''))?.[0] || 'Page, data and other';
+// Most apps, tags and pixels load from a domain of their own (Klaviyo, Judge.me, Google Tag Manager, Meta). Any file,
+// images too, from a host that is neither the store (or a subdomain of it) nor Shopify counts as a third party; only
+// fonts stay with the fonts.
+const SHOPIFY_HOST = /(^|\.)(shopify\.com|myshopify\.com|shopifysvc\.com|shopifycdn\.(com|net)|shopifycs\.com|shop\.app)$/;
+const hostOf = (url) => { try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return ''; } };
+export function sourceOf(url, pageUrl) {
+  const host = hostOf(url);
+  const found = SOURCES.find(([, re]) => re.test(url || ''))?.[0];
+  const store = hostOf(pageUrl);
+  const own = host === store || (store && host.endsWith(`.${store}`));
+  if (host && !own && !SHOPIFY_HOST.test(host) && found !== 'Fonts') return 'Third parties on their own domain (apps, tags, ads)';
+  return found || 'Page, data and other';
+}
 const isShopify = (source) => /\(Shopify\)$|^Other Shopify/.test(source);
-export function weightBySource(audits) {
+// `unsized` counts the group's files recorded without a transfer size (see unrecorded).
+export function weightBySource(audits, pageUrl) {
   const items = audits['network-requests']?.details?.items || [];
   if (!items.length) return [];
   const groups = new Map();
   for (const i of items) {
-    const name = sourceOf(i.url);
+    const name = sourceOf(i.url, pageUrl);
     const g = groups.get(name) || { name, requests: 0, kb: 0 };
     g.requests++;
     g.kb += (i.transferSize || 0) / 1024;
+    if (!i.transferSize && i.resourceSize > 0) g.unsized = { files: (g.unsized?.files || 0) + 1, kb: (g.unsized?.kb || 0) + i.resourceSize / 1024 };
     groups.set(name, g);
   }
-  return [...groups.values()].map((g) => ({ ...g, kb: Math.round(g.kb) })).sort((x, y) => y.kb - x.kb);
+  return [...groups.values()].map((g) => ({ ...g, kb: Math.round(g.kb), ...(g.unsized && { unsized: { files: g.unsized.files, kb: Math.round(g.unsized.kb) } }) })).sort((x, y) => y.kb - x.kb);
 }
 
 // Files Lighthouse recorded without a transfer size. Shopify sends the theme CSS early with 103 Early Hints;
@@ -163,13 +187,14 @@ const metric = (a, id) => a[id]?.numericValue ?? null;
 // The numbers a store owner needs, from one Lighthouse result (lhr).
 export function summary(lhr) {
   const a = lhr.audits;
+  const url = lhr.finalDisplayedUrl || lhr.finalUrl || lhr.requestedUrl;
   const lcpElement = lcpNode(a);
   // A newer Lighthouse may rename audits again: say so instead of showing an empty section.
   const warnings = [];
   if (!a['third-party-summary'] && !a['third-parties-insight']) warnings.push(`This Lighthouse ${lhr.lighthouseVersion || ''} report has no third-party data.`);
   if (!lcpElement && a['largest-contentful-paint']?.numericValue) warnings.push('The report does not name the main content element.');
   return {
-    url: lhr.finalDisplayedUrl || lhr.finalUrl || lhr.requestedUrl,
+    url,
     lighthouse: lhr.lighthouseVersion,
     formFactor: lhr.configSettings?.formFactor,
     // null when Lighthouse could not score the page (a metric failed): never shown as 0.
@@ -182,9 +207,9 @@ export function summary(lhr) {
     bytes: metric(a, 'total-byte-weight'),
     requests: a['network-requests']?.details?.items?.length ?? null,
     lcpElement: lcpElement ? { label: lcpElement.nodeLabel, snippet: lcpElement.snippet } : null,
-    causes: causes(a),
+    causes: causes(a, url),
     thirdParties: thirdParties(a),
-    weight: weightBySource(a),
+    weight: weightBySource(a, url),
     unrecorded: unrecorded(a),
     warnings,
   };
