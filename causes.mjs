@@ -137,7 +137,7 @@ const SOURCES = [
 // Most apps, tags and pixels load from a domain of their own (Klaviyo, Judge.me, Google Tag Manager, Meta). Any file,
 // images too, from a host that is neither the store (or a subdomain of it) nor Shopify counts as a third party; only
 // fonts stay with the fonts.
-const SHOPIFY_HOST = /(^|\.)(shopify\.com|myshopify\.com|shopifysvc\.com|shopifycdn\.(com|net)|shopifycs\.com|shop\.app)$/;
+const SHOPIFY_HOST = /(^|\.)(shopify\.com|myshopify\.com|shopifysvc\.com|shopifycdn\.(com|net)|shopifycs\.com|shopifyinc\.com|shop\.app)$/;
 const hostOf = (url) => { try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return ''; } };
 export function sourceOf(url, pageUrl) {
   const host = hostOf(url);
