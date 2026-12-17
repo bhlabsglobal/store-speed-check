@@ -71,7 +71,7 @@ node speed-check.mjs your-store.com your-store.com/products/a-product --runs 5 -
 
 The exit code is 1 when any page could not be tested and 2 for wrong options. If one run of several fails, the median comes from the others (at least two).
 
-By default the tool asks the PageSpeed Insights API, which also returns real-visitor data (Chrome UX Report) when the store has enough traffic. Without an API key Google often answers "too many requests"; the tool then switches to Lighthouse on your computer (also on server errors and timeouts). Both simulate a mid-range phone on slow 4G, but PageSpeed uses its own CPU slowdown and the computers differ, so the scores are not comparable with each other: a run on a fast laptop usually scores higher than one on Google's servers. Compare like with like. If PageSpeed refuses partway, the tool starts the page again on your computer and never mixes the two.
+By default the tool asks the PageSpeed Insights API, which also returns real-visitor data (Chrome UX Report) when the store has enough traffic. Without an API key Google often answers "too many requests"; the tool then switches to Lighthouse on your computer, as it also does on server errors and timeouts. Both simulate a mid-range phone on slow 4G, but PageSpeed uses its own CPU slowdown and the computers differ, so the scores are not comparable with each other: a run on a fast laptop usually scores higher than one on Google's servers. If PageSpeed refuses partway, the tool starts the page again on your computer and never mixes the two.
 
 Copy `.env.example` to `.env` for the optional settings:
 
@@ -82,14 +82,13 @@ Copy `.env.example` to `.env` for the optional settings:
 
 Development and staging stores sit behind Shopify's storefront password. With `STORE_PASSWORD` and `STORE_HOST` set, the tool enters the password in the store's password form, the way a browser does, and tests the pages on your computer. The password is only sent to `STORE_HOST`: a password-protected store with another address gets an error, not the password.
 
-Entering the password gives a session cookie that opens the storefront. The tool starts Chrome itself and puts that cookie into Chrome's cookie store for the store's host only, so requests to other hosts (apps, analytics) never carry it and the store's own requests after the page load (sections, recommendations) stay unlocked. Chrome's profile, which holds the cookie, is in a temporary folder that is deleted after each run, also on Ctrl+C. Only a forced kill (`kill -9`) can leave that Chrome and Lighthouse running and the `speed-check-…` folder behind in the system's temporary folder; stop them and delete the folder by hand. The password is never passed to Lighthouse, and saved reports contain neither the password nor the cookie. Use this on development and staging stores.
+Entering the password gives a session cookie that opens the storefront. The tool starts Chrome itself and puts that cookie into Chrome's cookie store for the store's host only, so requests to other hosts (apps, analytics) never carry it and the store's own requests after the page load (sections, recommendations) stay unlocked. Chrome's profile, which holds the cookie, is in a temporary folder that is deleted after each run, even after Ctrl+C. Only a forced kill (`kill -9`) can leave that Chrome and Lighthouse running and the `speed-check-…` folder behind in the system's temporary folder; stop them and delete the folder by hand. The password is never passed to Lighthouse, and saved reports contain neither the password nor the cookie. Use this on development and staging stores.
 
 ## Reading the result
 
-- **Run more than once.** Scores move between runs, often by 10 points or more. Compare medians of the same number of runs, on the same computer and network.
+- **Run more than once.** Scores move between runs, often by 10 points or more. The first run downloads Lighthouse and starts from a cold cache, and can score lower. Compare medians of the same number of runs, on the same computer and network.
 - **Not everything is the theme.** On a standard Shopify store much of the weight is the platform itself: checkout prefetching, Shop sign-in and Shop Pay, analytics (web pixels) and the express checkout buttons. A theme developer can't remove those. Much of this code is served from the store's own domain, so Lighthouse counts it as first party and its third-party list doesn't show it; "Where the weight comes from" groups the requests by URL instead. Apps show up in two groups: files that come through Shopify (app blocks, embeds, pixels, app proxies) and files from a domain of their own, together with tag managers, ads and chat. In Lighthouse's list, "Shopify" means Shopify's CDN and services (`cdn.shopify.com`, `shopifysvc.com`), which includes files that apps serve from Shopify's CDN; Shop sign-in shows up separately as "shop.app".
 - **Check what the section CSS holds.** Shopify documents that it [subsets `{% stylesheet %}` CSS](https://shopify.dev/docs/storefronts/themes/best-practices/javascript-and-stylesheet-tags) so each page loads only the styles of the files it renders. On the demo store below, the home and product pages loaded the same compiled file, including CSS for sections only the home page uses. Look at your own theme in the browser's network panel before you count on it.
-- **Don't trust a single run, especially the first.** The first run downloads Lighthouse and starts from a cold cache, and can score lower.
 
 ## Example: the demo store
 
@@ -121,7 +120,7 @@ What the runs show:
 | Requests | 448 | 381 | 464 | 398 |
 | Page weight | 2.1 MB | 1.8 MB | 2.0 MB | 1.8 MB |
 
-These runs used an earlier version of this tool, whose runs lasted longer and recorded more of the checkout prefetch, so their request counts are higher than in the table above.
+These runs used an earlier version of this tool. It ran longer and recorded more of the checkout prefetch, so the request counts are higher than in the table above.
 
 Each page got about 280 KB and 66 requests lighter, but five runs showed no measurable change in score or load times: scores moved by up to 13 points between runs of the same page, more than the difference. Turning it off was not worth taking a sign-in option away from shoppers, so it was turned back on after the test.
 
